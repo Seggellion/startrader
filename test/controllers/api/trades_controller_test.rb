@@ -457,13 +457,16 @@ class Api::TradesControllerTest < ActionDispatch::IntegrationTest
         "available_cargo_space",
         "current_tick",
         "from_location",
+        "interdicted",
         "location",
         "model",
         "remaining_travel_seconds",
+        "required_action",
         "time_remaining",
         "to_location",
         "total_scu",
         "travel_status",
+        "unavailable_code",
         "unavailable_reason",
         "used_scu"
       ],
@@ -474,6 +477,10 @@ class Api::TradesControllerTest < ActionDispatch::IntegrationTest
     assert_equal @location.name, response_json["player_location"]
     assert_equal true, response_json["ship"]["available_at_player_location"]
     assert_nil response_json["ship"]["unavailable_reason"]
+    # An available ship carries the structured keys as explicit no-ops.
+    assert_nil response_json["ship"]["unavailable_code"]
+    assert_equal false, response_json["ship"]["interdicted"]
+    assert_nil response_json["ship"]["required_action"]
     assert_equal [@user_ship.guid], response_json["ships"].map { |ship| ship["guid"] }
   end
 
@@ -603,6 +610,63 @@ class Api::TradesControllerTest < ActionDispatch::IntegrationTest
     assert_equal 10, response_json.dig("travel", "remaining_ticks")
     assert_equal false, response_json.dig("travel", "is_paused")
     assert_equal travel_attributes, travel.reload.attributes
+  end
+
+  test "status over HTTP reports an interdicted ship as interdicted and names the resume action" do
+    Tick.delete_all
+    Tick.create!(current_tick: 10, sequence: 1)
+    destination = Location.create!(
+      name: "Area 18",
+      classification: "city",
+      star_system_name: "Stanton"
+    )
+    @user_ship.update!(status: "in_transit")
+    travel = ShipTravel.create!(
+      user_ship: @user_ship,
+      from_location: @location,
+      to_location: destination,
+      travel_guid: "http-interdicted-status-guid",
+      departure_tick: 5,
+      arrival_tick: 20,
+      total_duration_ticks: 15,
+      interdict_window_percent: 15
+    )
+    travel.interdict!(10)
+    paused_attributes = travel.reload.attributes
+
+    assert_no_difference("ShipTravel.count") do
+      post "/api/status", params: base_status_payload.merge(location: @location.name), as: :json
+    end
+
+    assert_response :success
+    assert_equal "success", response_json["status"]
+
+    # The prominent keys agree with user_ships.status instead of contradicting it.
+    assert_equal "interdicted", response_json["ship_status"]
+    assert_match(/interdicted/i, response_json["message"])
+    refute_equal "Ship is currently in transit.", response_json["message"]
+
+    ship = response_json["ship"]
+    assert_equal "interdicted", ship["unavailable_code"]
+    assert_equal true, ship["interdicted"]
+    assert_equal "resume_interdiction", ship["required_action"]
+    assert_equal false, ship["available_at_player_location"]
+    assert_equal "interdicted", ship["travel_status"]
+
+    # Legacy zero retained (Q6) beside the paused-aware truth.
+    assert_equal 0, ship["time_remaining"]
+    assert_equal 10 * Tick.seconds_per_tick, ship["remaining_travel_seconds"]
+    assert_nil ship["arrival_at_unix"]
+
+    entry = response_json["ships"].find { |record| record["guid"] == @user_ship.guid }
+    assert_equal "interdicted", entry["unavailable_code"]
+    assert_equal true, entry["interdicted"]
+    assert_equal "resume_interdiction", entry["required_action"]
+    assert_equal "interdicted", entry["travel_state"]
+
+    # Reporting only: status must not disturb the saved interdiction.
+    assert_equal paused_attributes, travel.reload.attributes
+    assert_equal "interdicted", @user_ship.reload.status
   end
 
   test "status with nested trade location updates shard user and matching ship" do

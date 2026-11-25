@@ -468,6 +468,10 @@ class TradeService
           location: user_ship.location_name,
           available_at_player_location: availability.available,
           unavailable_reason: availability.reason,
+          # Structured counterparts so a client never parses the prose above.
+          unavailable_code: availability.reason_code,
+          interdicted: availability.interdicted || false,
+          required_action: availability.required_action,
           total_scu: user_ship.total_scu,
           used_scu: user_ship.used_scu,
           available_cargo_space: user_ship.available_cargo_space,
@@ -482,7 +486,7 @@ class TradeService
           remaining_travel_seconds: ship_travel&.remaining_travel_seconds(current_tick),
           arrival_at_unix: ship_travel&.arrival_at_unix(current_tick)
         },
-        ships: ships_availability_json(shard_user),
+        ships: ships_availability_json(shard_user, current_tick),
         cargo: cargo,
       }
 
@@ -508,9 +512,17 @@ class TradeService
           "remaining_ticks=#{travel_payload[:remaining_ticks].inspect}"
         )
 
+        # A paused journey is still "unfinished", but it is NOT in transit: the
+        # ship has stopped and stays stopped until something resumes it. These
+        # two keys previously reported in_transit for an interdicted ship,
+        # contradicting both user_ships.status and ship.unavailable_reason
+        # below, and leaving a polling client to conclude that a journey with
+        # time_remaining = 0 had simply failed to clear.
+        paused = active_travel.is_paused?
+
         response.merge!(
-          ship_status: 'in_transit',
-          message: 'Ship is currently in transit.',
+          ship_status: paused ? 'interdicted' : 'in_transit',
+          message: paused ? availability.reason : 'Ship is currently in transit.',
           ship_guid: user_ship.guid,
           ship_model: user_ship.ship&.model,
           current_location: availability.ship_location&.name || user_ship.location_name,
@@ -537,12 +549,19 @@ class TradeService
           "Ship is at #{ship_location.name}, but player is at #{player_location.name}."
         end
 
+      interdicted = active_travel.present? && active_travel.is_paused?
+      code = ShipAvailability.unavailable_code(in_transit: active_travel.present?,
+        interdicted: interdicted, player_location: player_location, ship_location: ship_location)
+
       ShipAvailability::Result.new(
         available: reason.nil?,
         reason: reason,
         player_location: player_location,
         ship_location: ship_location,
-        in_transit: active_travel.present?
+        in_transit: active_travel.present?,
+        reason_code: code,
+        interdicted: interdicted,
+        required_action: ShipAvailability.required_action_for(code)
       )
     end
 
@@ -582,12 +601,14 @@ class TradeService
         user_ship.ship_travels.order(created_at: :desc).first
     end
 
-    def self.ships_availability_json(shard_user)
+    # current_tick is passed in so classifying N ships adds no tick queries.
+    def self.ships_availability_json(shard_user, current_tick = Tick.current)
       shard_user.user_ships.includes(:ship).order(updated_at: :desc).map do |ship_record|
+        active_travel = active_status_travel(ship_record)
         availability = status_availability_for(
           shard_user: shard_user,
           user_ship: ship_record,
-          active_travel: active_status_travel(ship_record)
+          active_travel: active_travel
         )
 
         {
@@ -598,7 +619,15 @@ class TradeService
           travel_status: ship_record.status,
           in_transit: availability.in_transit,
           available_at_player_location: availability.available,
-          unavailable_reason: availability.reason
+          unavailable_reason: availability.reason,
+          # Per-ship parity with the `ship` block: a multi-ship player can now
+          # see which specific ship is stopped and what has to happen next,
+          # without parsing prose. travel_state is the pure row classifier.
+          unavailable_code: availability.reason_code,
+          interdicted: availability.interdicted || false,
+          required_action: availability.required_action,
+          travel_state: active_travel && TravelState.new(active_travel, tick: current_tick).state,
+          remaining_travel_seconds: active_travel&.remaining_travel_seconds(current_tick)
         }
       end
     end

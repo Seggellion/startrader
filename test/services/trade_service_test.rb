@@ -273,7 +273,8 @@ class TradeServiceTest < ActiveSupport::TestCase
       **status_payload
     )
 
-    # Additive keys: location_resolution and warnings (M04), server_time_at_unix (M05).
+    # Additive keys: location_resolution and warnings (M04), server_time_at_unix (M05),
+    # unavailable_code / interdicted / required_action (interdiction contract).
     assert_equal [:cargo, :location_resolution, :player_location, :server_time_at_unix, :ship, :ships, :status,
       :wallet_balance, :warnings], response.keys.sort
     assert_equal(
@@ -284,18 +285,108 @@ class TradeServiceTest < ActiveSupport::TestCase
         :available_cargo_space,
         :current_tick,
         :from_location,
+        :interdicted,
         :location,
         :model,
         :remaining_travel_seconds,
+        :required_action,
         :time_remaining,
         :to_location,
         :total_scu,
         :travel_status,
+        :unavailable_code,
         :unavailable_reason,
         :used_scu
       ],
       response[:ship].keys.sort
     )
+  end
+
+  test "status reports an interdicted ship as interdicted rather than in transit" do
+    Tick.delete_all
+    Tick.create!(current_tick: 10, sequence: 1)
+    destination = Location.create!(
+      name: "Area 18",
+      classification: "city",
+      star_system_name: "Stanton"
+    )
+    @user_ship.update!(status: "in_transit")
+    travel = ShipTravel.create!(
+      user_ship: @user_ship,
+      from_location: @location,
+      to_location: destination,
+      travel_guid: "interdicted-status-guid",
+      departure_tick: 5,
+      arrival_tick: 20,
+      total_duration_ticks: 15,
+      interdict_window_percent: 15
+    )
+    # The real writer, so the saved pause satisfies ship_travels_arrival_state.
+    travel.interdict!(10)
+
+    assert travel.reload.is_paused?
+    assert_equal 0, travel.arrival_tick, "interdiction stores the zero sentinel"
+    assert_equal 10, travel.remaining_ticks_from_arrival
+    assert_equal "interdicted", @user_ship.reload.status
+
+    response = TradeService.status(**status_payload(location: @location.name))
+    ship = response[:ship]
+
+    # These two keys previously said in_transit, contradicting user_ships.status.
+    assert_equal "interdicted", response[:ship_status]
+    assert_match(/interdicted/i, response[:message])
+
+    # Structured, so a client never has to parse the prose.
+    assert_equal "interdicted", ship[:unavailable_code]
+    assert_equal true, ship[:interdicted]
+    assert_equal "resume_interdiction", ship[:required_action]
+    assert_equal false, ship[:available_at_player_location]
+
+    # Legacy key still reports 0 by decision Q6; the paused-aware key is the truth.
+    assert_equal 0, ship[:time_remaining]
+    assert_equal 10 * Tick.seconds_per_tick, ship[:remaining_travel_seconds]
+    assert_nil ship[:arrival_at_unix]
+
+    # Per-ship parity: a multi-ship player can see which ship is stopped.
+    entry = response[:ships].find { |record| record[:guid] == @user_ship.guid }
+    assert_equal "interdicted", entry[:unavailable_code]
+    assert_equal true, entry[:interdicted]
+    assert_equal "resume_interdiction", entry[:required_action]
+    assert_equal "interdicted", entry[:travel_state]
+    assert_equal 10 * Tick.seconds_per_tick, entry[:remaining_travel_seconds]
+  end
+
+  test "status leaves an ordinary in transit ship reported as in transit" do
+    Tick.delete_all
+    Tick.create!(current_tick: 10, sequence: 1)
+    destination = Location.create!(
+      name: "Area 18",
+      classification: "city",
+      star_system_name: "Stanton"
+    )
+    @user_ship.update!(status: "in_transit")
+    ShipTravel.create!(
+      user_ship: @user_ship,
+      from_location: @location,
+      to_location: destination,
+      travel_guid: "active-not-interdicted-guid",
+      departure_tick: 5,
+      arrival_tick: 20,
+      total_duration_ticks: 15,
+      interdict_window_percent: 15
+    )
+
+    response = TradeService.status(**status_payload(location: @location.name))
+
+    assert_equal "in_transit", response[:ship_status]
+    assert_equal "Ship is currently in transit.", response[:message]
+    assert_equal "in_transit", response[:ship][:unavailable_code]
+    assert_equal false, response[:ship][:interdicted]
+    assert_nil response[:ship][:required_action]
+
+    entry = response[:ships].find { |record| record[:guid] == @user_ship.guid }
+    assert_equal "scheduled", entry[:travel_state]
+    assert_equal false, entry[:interdicted]
   end
 
   test "status defaults zero wallet balance to 15000" do
