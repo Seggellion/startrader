@@ -5,6 +5,11 @@ module Api
     skip_before_action :verify_authenticity_token, only: [:dump_cargo, :deliver_ship]
     skip_before_action :authenticate_secret_guid!, only: [:index, :dump_cargo, :deliver_ship]
 
+    # Kept verbatim, and kept as the prefix of the interdicted refusal, so a
+    # client already matching this sentence keeps matching it (2026-11-30).
+    DELIVERY_BLOCKED = 'Ship has an unfinished journey; it cannot be delivered until the journey ends.'.freeze
+    DELIVERY_BLOCKED_INTERDICTED = 'The journey is interdicted and stays stopped until it is resumed.'.freeze
+
     # Renders public ship data in the specific legacy format
     def index
       @ships = Ship.where(is_spaceship:true, is_ground_vehicle:false)
@@ -84,9 +89,9 @@ module Api
       # M03 (F-20): delivery is an explicit location change under the ship lock.
       # It never overrides an unfinished journey and does not move the player.
       result = TravelLifecycle.with_ship(user_ship) do
-        if user_ship.ship_travels.where(completed_at_tick: nil).exists?
-          raise TravelLifecycle::Error.new('in_transit', 'Ship has an unfinished journey; it cannot be delivered until the journey ends.')
-        end
+        unfinished = user_ship.ship_travels.where(completed_at_tick: nil).order(updated_at: :desc).first
+        raise TravelLifecycle::Error.new(*delivery_refusal_for(unfinished)) if unfinished
+
         cargos = user_ship.user_ship_cargos.includes(:commodity).to_a
         message = build_delivery_message(location.name, cargos)
 
@@ -98,6 +103,12 @@ module Api
       end
 
       render json: result, status: :ok
+    rescue TravelLifecycle::Error => e
+      # Preserves the lifecycle code, which the StandardError rescue below
+      # discarded: until now every refusal here reached the caller as prose
+      # only, so a bot could not tell "wait minutes" from "stuck until an
+      # operator resumes it".
+      render json: api_error_message(e.message, code: e.code), status: :unprocessable_entity
     rescue StandardError => e
       render json: api_error_message(e.message), status: :unprocessable_entity
     end
@@ -148,8 +159,26 @@ module Api
       { Status: 'success', Message: message, ErrorText: '' }
     end
 
-    def api_error_message(error_text)
-      { Status: 'error', Message: '', ErrorText: error_text }
+    # ErrorCode and RequiredAction appear only when a code is known, so every
+    # existing error payload stays byte-identical. ShipAvailability owns the
+    # vocabulary, so the claim path and the status path name a stopped ship and
+    # its resolution identically.
+    def api_error_message(error_text, code: nil)
+      payload = { Status: 'error', Message: '', ErrorText: error_text }
+      return payload if code.blank?
+
+      payload.merge(ErrorCode: code, RequiredAction: ShipAvailability.required_action_for(code))
+    end
+
+    # A claim is refused for any unfinished journey, but the two cases are not
+    # alike. An in-transit ship ends its journey on its own within minutes; a
+    # paused one never does, so "until the journey ends" is indefinite and only
+    # a resume clears it. A player killed during the interdiction fight lands
+    # here, which is how a stopped ship becomes an abandoned one.
+    def delivery_refusal_for(unfinished)
+      return [ShipAvailability::CODE_IN_TRANSIT, DELIVERY_BLOCKED] unless unfinished.is_paused?
+
+      [ShipAvailability::CODE_INTERDICTED, "#{DELIVERY_BLOCKED} #{DELIVERY_BLOCKED_INTERDICTED}"]
     end
 
     def secret_guid_auth_error_response

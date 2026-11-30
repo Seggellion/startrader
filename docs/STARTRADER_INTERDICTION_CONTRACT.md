@@ -83,7 +83,46 @@ New keys on each `ships[]` entry: those three plus `travel_state` and
 see which specific ship is stopped. `metaphyzikal1` has five ships across two
 shards, which is why the per-ship list matters.
 
-### 3. Deliberately unchanged
+### 3. The claim refusal distinguishes the two cases (2026-11-30)
+
+`POST /api/ships/deliver_ship` — the endpoint behind `*claim` — refuses while
+`ship_travels.where(completed_at_tick: nil).exists?`, the M03/F-20 guard. A
+paused journey satisfies that forever, so an interdicted ship cannot be
+claimed. Since combat is how a ship gets interdicted, a player killed in the
+interdiction fight meets this refusal, which is how a stopped journey becomes
+an abandoned one.
+
+The refusal also discarded its own code: the action raised
+`TravelLifecycle::Error.new('in_transit', …)`, but `rescue StandardError`
+rendered `api_error_message(e.message)` and dropped `e.code`. The caller got
+one English sentence, identical whether the ship lands in minutes or is
+stranded until an operator acts.
+
+Observed in production on 2026-11-29: `MaidenAriana`'s Corsair departed Pyro
+Gateway at tick 852461 (04:41:07 UTC), was interdicted one tick later at
+852462 (04:42:01 UTC), and the bot's `*claim corsair` returned
+`{"Status":"error","Message":"","ErrorText":"Ship has an unfinished journey; …"}`.
+
+Now:
+
+* A `TravelLifecycle::Error` rescue preserves the code, so the envelope gains
+  `ErrorCode` and `RequiredAction`. They appear only when a code is known, so
+  every other error payload from this controller stays byte-identical.
+* `ErrorCode` is `interdicted` or `in_transit`, from the same
+  `ShipAvailability` constants the status path uses, and `RequiredAction` is
+  `resume_interdiction` for the interdicted case.
+* `ErrorText` for an in-transit ship is unchanged. For an interdicted ship the
+  original sentence is kept as the **prefix** and the resolution is appended,
+  so a client already matching that sentence keeps matching.
+
+Cancellation is not a way out either, and never was: `ShipTravel.active` is
+`is_paused: false AND arrival_tick >= current_tick`, so an interdicted row
+(paused, `arrival_tick = 0`) fails both conditions and `POST /api/cancel`
+answers 404 `Active travel not found.` `cleanup_after_cancellation!` would
+refuse a paused row anyway. There is no cancel-interdiction endpoint; the only
+interdiction verbs are `interdict` and `resume`.
+
+### 4. Deliberately unchanged
 
 * `ship.time_remaining` still reports `0` for a paused journey (decision Q6).
   `ship.remaining_travel_seconds` and `travel.time_remaining` carry the truth.
@@ -123,6 +162,27 @@ Still open, and not addressed here:
 4. **Production RabbitMQ outage**, unrelated to these players and pre-existing
    since 2026-11-05 15:14 UTC. Five prod arrival events pending, retrying every
    300 s; affects `MaidenAriana` and `HybridAvenger`.
+5. **What a destroyed ship should do to its journey.** Nothing models death.
+   An interdicted player can neither travel (422 `interdicted`), claim (422
+   `interdicted`, as of this change) nor cancel (404), so resume is the only
+   exit — and resume *completes* the journey, flying a destroyed ship to its
+   destination with its cargo. The audit already shows resume used that way:
+   action 43, 2026-11-30 03:48, reason "ship destroyed". If destruction is
+   meant to cost the player the cargo or the trip, an explicit forfeit path is
+   needed and resume is the wrong verb. That is a gameplay decision.
+
+## Recurrence after the first clearance
+
+The seven journeys above were resumed on 2026-11-25 between 20:10:27 and
+20:11:32 (audit ids 35–41, admin, reason "combat timeout"). It recurred
+immediately: action 42 on 2026-11-26, action 43 on 2026-11-30 ("ship
+destroyed"), and two journeys were paused again as of 2026-11-30 14:37 —
+`MaidenAriana`'s Corsair (travel 5407, 1 d 10 h) and `metaphyzikal1`'s Nomad
+(travel 5411, 10 h 52 m), both eligible to resume.
+
+Clearing the backlog does not stop it. Nothing has ever resumed a journey
+except an admin or operator, and nothing will until a client acts on
+`required_action`.
 
 ## Tests
 
@@ -131,6 +191,7 @@ Still open, and not addressed here:
 | `test/services/ship_availability_test.rb` (new) | All five codes, the resume action, and that departure is still refused with code `interdicted` |
 | `test/services/trade_service_test.rb` | Interdicted status payload end to end; an ordinary in-transit ship still reports `in_transit` |
 | `test/controllers/api/trades_controller_test.rb` | Same over HTTP, plus that status does not disturb the saved interdiction |
+| `test/controllers/api/ships_controller_test.rb` | The claim refusal: `in_transit` keeps its exact old payload, `interdicted` adds the code and resume action and keeps the old sentence as its prefix, and the refusal disturbs neither the ship nor the pause |
 
 The two tests that pin the exact sorted `ship` key list were updated for the
 three new keys.

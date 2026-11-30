@@ -5,6 +5,7 @@ class Api::ShipsControllerTest < ActionDispatch::IntegrationTest
     Setting.delete_all
     StarBitizenRun.delete_all
     UserShipCargo.delete_all
+    ShipTravel.delete_all
     UserShip.delete_all
     ShardUser.delete_all
     User.delete_all
@@ -311,7 +312,95 @@ class Api::ShipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal @area18.name, @user_ship.reload.location_name
   end
 
+  # A claim is how a player recovers a ship destroyed in combat, and combat is
+  # how a ship gets interdicted, so these two refusals are the ones a killed
+  # player actually meets. Before 2026-11-30 both returned the same prose and
+  # no code at all, so the caller could not tell a journey that ends in minutes
+  # from one that never ends without an operator.
+  test "deliver ship refuses an in transit ship with unchanged prose and an in_transit code" do
+    create_unfinished_travel!
+
+    post "/api/ships/deliver_ship", params: {
+      ship_guid: @user_ship.guid,
+      location: @area18.name,
+      secret_guid: "test-secret"
+    }, as: :json
+
+    assert_response :unprocessable_entity
+    assert_equal(
+      {
+        "Status" => "error",
+        "Message" => "",
+        "ErrorText" => "Ship has an unfinished journey; it cannot be delivered until the journey ends.",
+        "ErrorCode" => "in_transit",
+        "RequiredAction" => nil
+      },
+      response_json
+    )
+    assert_equal @orison.name, @user_ship.reload.location_name
+  end
+
+  test "deliver ship names the interdiction and the resume it needs" do
+    travel = create_unfinished_travel!
+    travel.interdict!(10)
+    paused_attributes = travel.reload.attributes
+
+    post "/api/ships/deliver_ship", params: {
+      ship_guid: @user_ship.guid,
+      location: @area18.name,
+      secret_guid: "test-secret"
+    }, as: :json
+
+    assert_response :unprocessable_entity
+    assert_equal "interdicted", response_json["ErrorCode"]
+    assert_equal "resume_interdiction", response_json["RequiredAction"]
+    # The original sentence stays the prefix, so a client matching it still matches.
+    assert response_json["ErrorText"].start_with?(
+      "Ship has an unfinished journey; it cannot be delivered until the journey ends."
+    ), "the refusal must keep the original sentence as its prefix"
+    assert_match(/interdicted/i, response_json["ErrorText"])
+    assert_match(/resumed/i, response_json["ErrorText"])
+
+    # Refused, and the refusal changed nothing: not the ship, not the pause.
+    assert_equal @orison.name, @user_ship.reload.location_name
+    assert_equal "interdicted", @user_ship.reload.status
+    assert_equal paused_attributes, travel.reload.attributes
+  end
+
+  test "deliver ship still succeeds and carries no error code when the ship is free" do
+    post "/api/ships/deliver_ship", params: {
+      ship_guid: @user_ship.guid,
+      location: @area18.name,
+      secret_guid: "test-secret"
+    }, as: :json
+
+    assert_response :success
+    assert_equal(
+      { "Status" => "success", "Message" => "delivered ship to Area18 with no cargo to remove", "ErrorText" => "" },
+      response_json
+    )
+    assert_equal @area18.name, @user_ship.reload.location_name
+  end
+
   private
+
+  # Departs at 5, arrives at 20, with the clock at 10, so the journey is in
+  # flight and interdict! can pause it with metadata the check constraint
+  # ship_travels_arrival_state accepts.
+  def create_unfinished_travel!(guid: "deliver-travel-guid")
+    Tick.delete_all
+    Tick.create!(current_tick: 10, sequence: 1)
+    ShipTravel.create!(
+      user_ship: @user_ship,
+      from_location: @orison,
+      to_location: @area18,
+      travel_guid: guid,
+      departure_tick: 5,
+      arrival_tick: 20,
+      total_duration_ticks: 15,
+      interdict_window_percent: 15
+    )
+  end
 
   def assert_dump_response_shape
     assert_includes response_json, "Status"
