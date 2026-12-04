@@ -4,7 +4,8 @@
 # * While a ship has an UNFINISHED journey (active or interdicted), or a pending
 #   travel request, the server journey is authoritative: the report may confirm
 #   the saved location but cannot replace it (code stale_location, reason in_flight).
-#   The same applies to the player when ANY of the player's ships is in flight.
+#   The player is held while THAT ship is in flight (narrowed 2026-12-04; see
+#   managed_player?), or while any ship of theirs holds a PAUSED journey.
 # * After journeys finish, idle reports update locations again (fixes N-01).
 # * Stale-origin guard (keeps v173's Ac3 protection): for STALE_ORIGIN_WINDOW_TICKS
 #   after a journey completes, a report naming that journey's ORIGIN is ignored
@@ -31,10 +32,24 @@ class StatusLocationSync
     @managed_ship = !!(persisted_ship && self.class.in_flight?(ship_scope))
   end
 
+  # Q1 narrowed 2026-12-04. The in-flight freeze follows the ship the report is
+  # about: the player travels with the ship (v172), so while THAT ship is flying
+  # the server's record wins, but a ship flying or parked elsewhere no longer
+  # pins the player. Nothing tells the server a ship was sold in the game — a
+  # status report carries one ship_guid, never an inventory — so a sold ship
+  # keeps its journey, and under the old all-ships rule that phantom journey
+  # froze its owner for as long as it ran. Their remaining ships then came back
+  # location_mismatch and were unusable (its_aelfwald, 2026-12-04).
+  #
+  # A PAUSED journey still freezes the player wherever it sits, because an
+  # interdicted pilot must not step out of the hold by reporting a status for a
+  # different ship, and because such a journey never ends on its own. That is
+  # the case asserted by "status for another ship cannot relocate the player of
+  # a paused journey".
   def managed_player?
     return @managed_player if defined?(@managed_player)
 
-    @managed_player = self.class.in_flight?(player_scope)
+    @managed_player = managed_ship? || self.class.interdicted?(player_scope)
   end
 
   # Any journey or receipt ever: identity may not be reassigned by status (Q4).
@@ -81,6 +96,12 @@ class StatusLocationSync
     ids = ships.select(:id)
     ShipTravel.where(user_ship_id: ids, completed_at_tick: nil).exists? ||
       TravelRequestReceipt.where(user_ship_id: ids, outcome: 'pending').exists?
+  end
+
+  # Deliberately scoped to every ship the player owns, unlike the in-flight
+  # check above: a pause holds the pilot, not just the hull.
+  def self.interdicted?(ships)
+    ShipTravel.where(user_ship_id: ships.select(:id), completed_at_tick: nil, is_paused: true).exists?
   end
 
   def self.travel_exists?(ships)

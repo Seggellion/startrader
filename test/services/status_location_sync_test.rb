@@ -146,6 +146,32 @@ class StatusLocationSyncTest < ActiveSupport::TestCase
     assert_equal ['player'], response.dig(:location_sync, :ignored_for)
   end
 
+  # Q1 narrowed 2026-12-04. An ORDINARY journey on one ship no longer pins the
+  # player, so a ship sold in the game cannot make its owner's remaining ships
+  # unusable with its leftover journey. The paused case above is deliberately
+  # unchanged: a pause holds the pilot, an ordinary flight holds only that hull.
+  test 'status for another ship relocates the player while an ordinary journey runs elsewhere' do
+    travel = saved_trip
+    other = UserShip.create!(user: @user, ship: @catalog_ship, shard: @shard, shard_user: @player,
+      guid: 'ordinary-other-hull', location_name: @origin.name, total_scu: 20, used_scu: 0)
+    travel_before = travel.reload.attributes
+    hull_before = @hull.reload.attributes
+
+    response = TradeService.status(ship_guid: other.guid, ship_model: @catalog_ship.model,
+      shard_uuid: @shard.channel_uuid, player_guid: @user.uid, player_name: @user.username,
+      location: @destination.name)
+
+    # The player follows the report, and so does the ship it was about.
+    assert_equal @destination.name, response[:player_location]
+    assert_equal @destination.name, @player.reload.current_location_name
+    assert_equal @destination.name, other.reload.location_name
+    assert_nil response.dig(:location_sync, :ignored_for)
+
+    # The flying ship and its journey are still server-authoritative.
+    assert_equal travel_before, travel.reload.attributes
+    assert_equal hull_before, @hull.reload.attributes
+  end
+
   # The stale value is now the jump's actual origin (the gateway): under Q2 the
   # fixture walks to the gate, so the station is not a journey origin.
   test 'new ship initialization cannot bypass the saved player location' do

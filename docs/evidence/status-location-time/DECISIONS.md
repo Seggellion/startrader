@@ -48,3 +48,30 @@ Defaults D1–D6 from the discovery apply as written in the playbook.
 |---|---|---|
 | **C1** | Land the closeout evidence on `main` as a **documented docs-only exception**: GitHub/local `main` advance to documentation-only commit(s) after the deployed `3d7e1dc`, whose runtime tree is identical (verified `git diff --name-only 3d7e1dc <closeout>` lists only `docs/`). **No redeploy**; production stays v179 `3d7e1dc`. | APPROVED |
 | **C2** | Do not create a physical main checkout. The `main` branch reference equals GitHub `main`; the canonical checkout `/home/dusti/startrader` stays on `codex/restore-bare-jump` with the owner's uncommitted `config/initializers/cors.rb` change and untracked files untouched. | APPROVED |
+
+## Post-release amendments
+
+| ID | Decision | Status |
+|---|---|---|
+| **Q1-A** | Narrow Q1's player clause. The in-flight freeze follows **the ship named in the status report**, not every ship the player owns: while that ship is flying the server's record wins, but a ship flying or parked elsewhere no longer pins the player. A **paused** journey on any of the player's ships still freezes them, so an interdicted pilot cannot step out of the hold by reporting a status for a different ship, and because a pause never ends on its own. The 40-tick stale-origin guard is unchanged and still considers every ship the player owns. | APPROVED 2026-12-04 |
+
+**Why.** Nothing tells the server a ship was sold in the game: a status report
+carries one `ship_guid`, never an inventory, so a sold ship keeps its `user_ships`
+row and its journey. Under the all-ships rule that phantom journey froze its
+owner for as long as it ran, and their remaining ships came back
+`location_mismatch` and were unusable.
+
+Observed 2026-12-04 for `its_aelfwald`: Hull A was sold in the game but kept an
+unfinished journey (travel 5476, Pyro Gateway → Terra Gateway, resumed through
+the unaudited `resume_by_guid` at 15:44:59, which restarted its clock). The bot
+reported the player at Lorville with Hull B and the server answered
+`{"status":"ignored","code":"stale_location","reason":"in_flight","ignored_for":["player"]}`,
+holding the player at Pyro Gateway. The phantom ship was removed by operator
+action (`event=operator_user_ship_removed`, backup `b008` taken first), which
+also destroyed its 64 SCU of Iron; the owner chose that over a refund or a
+transfer.
+
+**Still open, not addressed by this amendment.** The bot has no call to
+`POST /api/user_ships/:guid/destroy` on a sale, so phantom ships keep
+accumulating. A sold ship whose journey is *interdicted* still freezes its owner
+indefinitely, since the paused case is deliberately retained here.
