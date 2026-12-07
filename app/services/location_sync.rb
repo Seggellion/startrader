@@ -6,12 +6,19 @@
 # authority changed the player location (shard_users.location_source).
 class LocationSync
   SOURCES = %w[client_status travel_departure travel_arrival repair delivery admin].freeze
+  CLIENT = 'client_status'.freeze
+  DEPARTURE = 'travel_departure'.freeze
 
   def self.player!(player, location, source:)
     check_source!(source)
     return if player.nil? || location.nil?
 
-    player.update_current_location!(location, source: source)
+    # A departure always stamps the markers, even when the player is already
+    # standing at the origin. ShipTravelArrivalProcessor reads location_source
+    # to decide whether the pilot is still aboard (Q1-B), so a client_status
+    # left over from before the journey must not survive into it.
+    player.update_current_location!(location, source: source,
+      force_markers: source.to_s == DEPARTURE)
   end
 
   def self.ship!(ship, location, source:, **attributes)

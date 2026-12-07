@@ -42,16 +42,41 @@ class LocationSyncTest < ActionDispatch::IntegrationTest
     assert_equal @origin.name, @player.reload.current_location_name
   end
 
-  test 'departure from the co-located origin is a no-op and arrival records its authority' do
+  # Q1-B 2026-12-07: departure records itself even when the player is already
+  # standing at the origin and the name does not change. Arrival reads
+  # location_source to decide whether the pilot is still aboard, so a
+  # client_status left over from before the journey must not survive into it.
+  test 'departure stamps its own authority from the co-located origin, and arrival lands both' do
     walk_to_gate!
     walked_at = @player.reload.location_updated_at
     travel = gate_start
-    assert_equal 'travel_arrival', @player.reload.location_source, 'already at origin: markers untouched'
-    assert_equal walked_at, @player.location_updated_at
+
+    @player.reload
+    assert_equal 'travel_departure', @player.location_source
+    assert_operator @player.location_updated_at, :>=, walked_at
+    assert_equal @gate.name, @player.current_location_name, 'the name itself is unchanged'
+
     ShipTravelArrivalProcessor.new(travel: travel, current_tick: travel.arrival_tick, notify: false).call
     assert_equal 'travel_arrival', @player.reload.location_source
     assert_equal @destination.name, @player.current_location_name
     assert_equal @destination.name, @hull.reload.location_name
+  end
+
+  # The pilot owns their own position, so arrival must not drag someone to a
+  # destination they never travelled to. A player who dies and respawns reports
+  # it through status mid-flight; only the ship completes the journey.
+  test 'arrival lands only the ship when the pilot reported their own position mid-flight' do
+    travel = gate_start
+    LocationSync.player!(@player.reload, @origin, source: 'client_status')
+    assert_equal 'client_status', @player.reload.location_source
+
+    ShipTravelArrivalProcessor.new(travel: travel, current_tick: travel.arrival_tick, notify: false).call
+
+    assert_equal @destination.name, @hull.reload.location_name, 'the ship still arrives'
+    assert_equal @origin.name, @player.reload.current_location_name,
+      'the pilot stays where they reported being'
+    assert_equal 'client_status', @player.location_source
+    refute ShipTravel.exists?(travel.id), 'the journey still completes and is cleaned up'
   end
 
   test 'delivery is refused while a journey is unfinished and never moves the player' do

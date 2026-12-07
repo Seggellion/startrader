@@ -201,12 +201,22 @@ class StatusLocationSyncTest < ActiveSupport::TestCase
       User.count, Shard.count, ShardUser.count, Ship.count]
   end
 
-  test 'pending ordinary journey blocks status movement before completion' do
+  # Q1-B 2026-12-07: an unfinished journey still protects the SHIP, but no
+  # longer the pilot. The person can be anywhere — dead and respawned, most of
+  # all — so their own report is taken, while the hull and the journey are
+  # untouched. ShipTravelArrivalProcessor then lands only the ship.
+  test 'pending ordinary journey holds the ship but no longer the pilot' do
     travel = saved_trip
-    before = [travel.attributes, @hull.reload.attributes, @player.reload.attributes]
+    travel_before = travel.attributes
+    hull_before = @hull.reload.attributes
+
     response = report(@destination.name)
-    assert_equal before, [travel.reload.attributes, @hull.reload.attributes, @player.reload.attributes]
-    assert_equal %w[ship player], response.dig(:location_sync, :ignored_for)
+
+    assert_equal travel_before, travel.reload.attributes
+    assert_equal hull_before, @hull.reload.attributes
+    assert_equal @destination.name, @player.reload.current_location_name
+    assert_equal 'client_status', @player.location_source
+    assert_equal ['ship'], response.dig(:location_sync, :ignored_for)
   end
 
   test 'canonical wallet updates remain independent of a rejected location report' do

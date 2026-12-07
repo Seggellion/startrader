@@ -4,8 +4,9 @@
 # * While a ship has an UNFINISHED journey (active or interdicted), or a pending
 #   travel request, the server journey is authoritative: the report may confirm
 #   the saved location but cannot replace it (code stale_location, reason in_flight).
-#   The player is held while THAT ship is in flight (narrowed 2026-12-04; see
-#   managed_player?), or while any ship of theirs holds a PAUSED journey.
+#   The PLAYER is no longer held by an in-flight journey at all (Q1-B,
+#   2026-12-07; see managed_player?) — only by a PAUSED journey on one of their
+#   ships. Arrival compensates by reading location_source.
 # * After journeys finish, idle reports update locations again (fixes N-01).
 # * Stale-origin guard (keeps v173's Ac3 protection): for STALE_ORIGIN_WINDOW_TICKS
 #   after a journey completes, a report naming that journey's ORIGIN is ignored
@@ -32,24 +33,25 @@ class StatusLocationSync
     @managed_ship = !!(persisted_ship && self.class.in_flight?(ship_scope))
   end
 
-  # Q1 narrowed 2026-12-04. The in-flight freeze follows the ship the report is
-  # about: the player travels with the ship (v172), so while THAT ship is flying
-  # the server's record wins, but a ship flying or parked elsewhere no longer
-  # pins the player. Nothing tells the server a ship was sold in the game — a
-  # status report carries one ship_guid, never an inventory — so a sold ship
-  # keeps its journey, and under the old all-ships rule that phantom journey
-  # froze its owner for as long as it ran. Their remaining ships then came back
-  # location_mismatch and were unusable (its_aelfwald, 2026-12-04).
+  # Q1-B, 2026-12-07: the pilot owns their own position. An in-flight journey no
+  # longer holds the player at all, on any ship, because the server cannot know
+  # where the person is. They can die and respawn somewhere else mid-flight
+  # (XxBurntxToastxX, 2026-12-07, held at the origin of a journey they were no
+  # longer aboard), sell the ship out from under the journey (its_aelfwald,
+  # 2026-12-04), or simply walk away. Only the client knows.
   #
-  # A PAUSED journey still freezes the player wherever it sits, because an
-  # interdicted pilot must not step out of the hold by reporting a status for a
-  # different ship, and because such a journey never ends on its own. That is
-  # the case asserted by "status for another ship cannot relocate the player of
-  # a paused journey".
+  # ShipTravelArrivalProcessor is the other half of this: it reads
+  # location_source and lands only the ship when the player has reported a
+  # position of their own since departure, so releasing this hold cannot drag
+  # anyone to a destination they never travelled to.
+  #
+  # A PAUSED journey still holds the player, so an interdicted pilot cannot step
+  # out of the hold by reporting a status elsewhere. See "status for another
+  # ship cannot relocate the player of a paused journey".
   def managed_player?
     return @managed_player if defined?(@managed_player)
 
-    @managed_player = managed_ship? || self.class.interdicted?(player_scope)
+    @managed_player = self.class.interdicted?(player_scope)
   end
 
   # Any journey or receipt ever: identity may not be reassigned by status (Q4).

@@ -75,3 +75,35 @@ transfer.
 `POST /api/user_ships/:guid/destroy` on a sale, so phantom ships keep
 accumulating. A sold ship whose journey is *interdicted* still freezes its owner
 indefinitely, since the paused case is deliberately retained here.
+
+| ID | Decision | Status |
+|---|---|---|
+| **Q1-B** | Release Q1's player clause entirely for **in-flight** journeys: the pilot owns their own position, and no unfinished journey on any ship — including the one named in the report — holds the player any more. A **paused** journey still holds them (Q1-A's anti-escape rule survives untouched). Coupled change, required for safety: `ShipTravelArrivalProcessor` lands **only the ship** when the player's `location_source` is `client_status`, i.e. they reported a position of their own after departure; and `LocationSync.player!` now force-stamps the markers on `travel_departure`, so every leg overwrites an earlier `client_status` even when the pilot is already standing at the origin. The ship's in-flight freeze and the 40-tick stale-origin guard are unchanged. | APPROVED 2026-12-07 |
+
+**Why.** Q1-A fixed the case where the frozen player's journey belonged to a
+*different* ship, but the server still cannot know where a person is while their
+own ship flies. They can die and respawn anywhere, eject, log out, or ride with
+someone else. Only the client knows, and the client reports it on every status.
+
+Observed 2026-12-07 for `XxBurntxToastxX`: they died in combat and respawned at
+Lorville while Ironclad 804 was genuinely in flight (travel 5549, Samson & Son's
+→ Nyx Gateway, departure 878319, arrival 878389). Because the journey was on the
+very ship the status named, Q1-A did not apply and the report was answered
+`ignored_for: ["player"]`, pinning them to the departure point of a journey they
+were no longer aboard. Compare `its_aelfwald` (2026-12-04, Q1-A), the same
+symptom reached by selling the hull instead of dying on it.
+
+**Why arrival had to change with it.** Dropping the hold alone would let a
+journey finish and drag the player to a destination they never travelled to, the
+moment they moved away mid-flight. `travel_arrival` now reads
+`location_source`: `client_status` means the pilot spoke for themselves during
+this leg, so only the hull lands. Every other source still lands both, which
+keeps what the old "player still at origin" condition was removed for losing —
+a divergence policy did not create must not leave the player behind. The
+force-stamp on departure is what makes `client_status` unambiguous: without it a
+report from before the journey would look like one made during it.
+
+**Still open, not addressed by this amendment.** A pilot who dies while
+*interdicted* is still stranded at the paused journey's origin, by design:
+releasing that hold would also let an interdicted player report their way out of
+it. The two needs conflict and the owner has not chosen between them.

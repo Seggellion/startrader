@@ -87,7 +87,11 @@ class ShardUser < ApplicationRecord
   # Merges the named-location payload, preserving any other keys (including
   # legacy x/y/z). Records when and by which authority the location changed;
   # see LocationSync::SOURCES. Unchanged locations do not touch the markers.
-  def update_current_location!(location, source: nil)
+  # force_markers stamps location_updated_at/location_source even when the name
+  # is unchanged. A departure needs that: arrival reads location_source to tell
+  # whether the pilot is still aboard (Q1-B), so every leg has to overwrite an
+  # earlier client_status, including when the player is already at the origin.
+  def update_current_location!(location, source: nil, force_markers: false)
     raise ArgumentError, "location is required" if location.blank?
 
     previous = last_location.is_a?(Hash) ? last_location.stringify_keys : {}
@@ -99,7 +103,7 @@ class ShardUser < ApplicationRecord
     payload["classification"] = location.classification
 
     attributes = { last_location: payload }
-    if previous["id"] != location.id || previous["name"] != location.name
+    if force_markers || previous["id"] != location.id || previous["name"] != location.name
       attributes[:location_updated_at] = Time.current
       attributes[:location_source] = source&.to_s
     end
