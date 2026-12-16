@@ -38,6 +38,12 @@ class RabbitmqConnection
 
   REGISTRY_MUTEX = Mutex.new
 
+  # Seconds to wait for the TCP connection. Bunny's default is 30, and every
+  # publish to an unreachable broker blocks its caller that long; on
+  # 2026-12-16 that kept the only worker busy enough to starve the tick.
+  # Override with RABBITMQ_CONNECTION_TIMEOUT.
+  DEFAULT_CONNECTION_TIMEOUT = 5
+
   class << self
     # "  DEV " => "dev". Blank input returns nil so callers can decide whether
     # blank means "use the default" or "reject the request".
@@ -57,6 +63,20 @@ class RabbitmqConnection
 
       raise UnknownEnvironmentError,
         "Unknown RabbitMQ environment #{environment.inspect}. Expected one of: #{ENVIRONMENTS.join(', ')}."
+    end
+
+    # True when the error means the whole environment cannot be published to
+    # right now (cannot connect, or not configured), as opposed to one message
+    # failing. Callers use it to stop trying that broker for a while.
+    def broker_unavailable?(error)
+      error.is_a?(UnavailableError) || error.is_a?(NotConfiguredError)
+    end
+
+    def connection_timeout
+      value = Float(ENV.fetch("RABBITMQ_CONNECTION_TIMEOUT", DEFAULT_CONNECTION_TIMEOUT))
+      value.finite? && value.positive? ? value : DEFAULT_CONNECTION_TIMEOUT
+    rescue ArgumentError, TypeError
+      DEFAULT_CONNECTION_TIMEOUT
     end
 
     def configured?(environment)
@@ -207,6 +227,7 @@ class RabbitmqConnection
         host: credentials[:host],
         user: credentials[:user],
         password: credentials[:password],
+        connection_timeout: connection_timeout,
         automatically_recover: true
       ).tap(&:start)
     end

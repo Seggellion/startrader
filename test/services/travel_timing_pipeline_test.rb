@@ -82,10 +82,16 @@ class TravelTimingPipelineTest < ActiveSupport::TestCase
     @now=job.run_at
     travel_to(@now)
     before=Tick.current
-    # Execute the real queued ActiveJob through the actual delayed worker.
-    # No direct arrival processor invocation or final-tick assignment.
-    assert_equal [1,0],Delayed::Worker.new(queues:['default']).work_off(1)
+    # Execute the real queued ActiveJob through the actual delayed worker, on
+    # every queue as production does. No direct arrival processor invocation or
+    # final-tick assignment. The tick has priority, so it is the job reserved.
+    # Delayed::Worker keeps queues on the class, so name "all queues" ([])
+    # explicitly rather than inherit another test's setting.
+    assert_equal [1,0],Delayed::Worker.new(queues:[]).work_off(1)
     assert_equal before+1,Tick.current
+    # Then whatever else is due, such as the arrival publication the tick
+    # queued, as the worker would do next. The next tick is not yet due.
+    Delayed::Worker.new(queues:[]).work_off
     assert_equal 1,TickJob.pending_count
   end
 

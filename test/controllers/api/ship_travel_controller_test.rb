@@ -1419,6 +1419,7 @@ class Api::ShipTravelControllerTest < ActionDispatch::IntegrationTest
     recorder = FakeRabbitmq::ChannelRecorder.new
     RabbitmqConnection.stub(:channel_for, recorder.to_proc) do
       ShipArrivalJob.perform_now
+      TravelArrivalDispatchJob.perform_now
     end
 
     assert_equal %w[dev prod], recorder.requested_environments.sort

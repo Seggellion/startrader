@@ -103,6 +103,29 @@ class TickJobTest < ActiveSupport::TestCase
     assert_equal 1, TickJob.failed_count
   end
 
+  # Production, 2026-12-16: a TickJob due at 15:28 sat behind 670 arrival
+  # dispatch jobs due since 10:00, because Delayed Job runs the oldest run_at
+  # first and every job had the same priority.
+  test "a due tick runs before an older backlog of other jobs" do
+    TickControl.instance.update!(running: true)
+    20.times { TravelArrivalDispatchJob.set(wait_until: 5.hours.ago).perform_later }
+    TickJob.ensure_scheduled!
+
+    reserved = Delayed::Job.reserve(Delayed::Worker.new(queues: []))
+
+    assert_includes reserved.handler, "job_class: TickJob"
+    assert_equal "tick", reserved.queue
+  end
+
+  test "overdue_seconds measures how long a runnable tick has waited" do
+    TickControl.instance.update!(running: true)
+    assert_nil TickJob.overdue_seconds
+
+    TickJob.set(wait_until: 2.minutes.ago).perform_later
+
+    assert_in_delta 120, TickJob.overdue_seconds, 2
+  end
+
   private
 
   def without_tick_side_effects

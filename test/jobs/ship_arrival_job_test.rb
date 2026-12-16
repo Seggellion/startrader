@@ -45,7 +45,7 @@ class ShipArrivalJobTest < ActiveJob::TestCase
     sent_reports = 0
 
     RabbitmqSender.stub(:send_arrival_event, ->(_travel) { sent_reports += 1 }) do
-      ShipArrivalJob.perform_now
+      arrive_and_dispatch
     end
 
     refute ShipTravel.exists?(travel.id)
@@ -59,8 +59,8 @@ class ShipArrivalJobTest < ActiveJob::TestCase
     sent_reports = 0
 
     RabbitmqSender.stub(:send_arrival_event, ->(_travel) { sent_reports += 1 }) do
-      ShipArrivalJob.perform_now
-      ShipArrivalJob.perform_now
+      arrive_and_dispatch
+      arrive_and_dispatch
     end
 
     refute ShipTravel.exists?(travel.id)
@@ -73,7 +73,7 @@ class ShipArrivalJobTest < ActiveJob::TestCase
     travel = create_travel(arrival_tick: 100, is_paused: true)
 
     RabbitmqSender.stub(:send_arrival_event, ->(_travel) { raise "paused travel should not arrive" }) do
-      ShipArrivalJob.perform_now
+      arrive_and_dispatch
     end
 
     assert_nil travel.reload.completed_at_tick
@@ -85,7 +85,7 @@ class ShipArrivalJobTest < ActiveJob::TestCase
     recorder = FakeRabbitmq::ChannelRecorder.new
 
     RabbitmqConnection.stub(:channel_for, recorder.to_proc) do
-      ShipArrivalJob.perform_now
+      arrive_and_dispatch
     end
 
     assert_equal ["dev"], recorder.requested_environments
@@ -98,7 +98,7 @@ class ShipArrivalJobTest < ActiveJob::TestCase
     recorder = FakeRabbitmq::ChannelRecorder.new
 
     RabbitmqConnection.stub(:channel_for, recorder.to_proc) do
-      ShipArrivalJob.perform_now
+      arrive_and_dispatch
     end
 
     assert_equal ["prod"], recorder.requested_environments
@@ -111,7 +111,7 @@ class ShipArrivalJobTest < ActiveJob::TestCase
     recorder = FakeRabbitmq::ChannelRecorder.new
 
     RabbitmqConnection.stub(:channel_for, recorder.to_proc) do
-      ShipArrivalJob.perform_now
+      arrive_and_dispatch
     end
 
     assert_equal %w[dev prod], recorder.requested_environments.sort
@@ -126,7 +126,7 @@ class ShipArrivalJobTest < ActiveJob::TestCase
     RabbitmqConnection.reset!
 
     FakeRabbitmq.stub_bunny(unreachable: ["dev-host"]) do
-      ShipArrivalJob.perform_now
+      arrive_and_dispatch
 
       assert_empty RabbitmqConnection.channel_for("prod").publications
     end
@@ -149,13 +149,20 @@ class ShipArrivalJobTest < ActiveJob::TestCase
     recorder = FakeRabbitmq::ChannelRecorder.new
 
     RabbitmqConnection.stub(:channel_for, recorder.to_proc) do
-      ShipArrivalJob.perform_now
+      arrive_and_dispatch
     end
 
     assert_equal ["dev"], recorder.requested_environments
   end
 
   private
+
+  # The tick runs ShipArrivalJob, which queues the broker publish; the queued
+  # sweep then publishes. Run both, as the worker would.
+  def arrive_and_dispatch
+    ShipArrivalJob.perform_now
+    TravelArrivalDispatchJob.perform_now
+  end
 
   def create_user_ship(guid:)
     UserShip.create!(

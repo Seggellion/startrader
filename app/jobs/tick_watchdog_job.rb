@@ -1,7 +1,11 @@
 class TickWatchdogJob < ApplicationJob
-  queue_as :default
+  queue_as :tick
+  queue_with_priority TickJob::PRIORITY
 
   WATCHDOG_INTERVAL = 30.seconds
+  # A runnable tick job that has waited this long is being starved: the worker
+  # is busy with other work and never reaches it.
+  STARVATION_THRESHOLD = 60.seconds
 
   def perform
     control = TickControl.instance
@@ -99,6 +103,17 @@ class TickWatchdogJob < ApplicationJob
       Rails.logger.warn(self.class.watchdog_log("recovering", reason: "stale_heartbeat"))
       TickJob.ensure_scheduled!(force: true)
       return true
+    end
+
+    # A tick job is runnable but has not run. Enqueuing another would only add
+    # to the queue; report it so the stall is visible rather than "healthy".
+    overdue = TickJob.overdue_seconds
+    if control.stale? && overdue && overdue >= STARVATION_THRESHOLD
+      Rails.logger.error(self.class.watchdog_log("starved",
+        tick_job_overdue_seconds: overdue,
+        last_heartbeat_at: control.last_heartbeat_at,
+        **TickJob.worker_queue_snapshot))
+      return false
     end
 
     Rails.logger.info(self.class.watchdog_log("healthy", last_heartbeat_at: control.last_heartbeat_at))

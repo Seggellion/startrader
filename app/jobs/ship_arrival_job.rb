@@ -15,7 +15,9 @@ class ShipArrivalJob < ApplicationJob
         Rails.logger.error("event=arrival_failed travel_id=#{travel.id} error_class=#{error.class.name}")
       end
     end
-    TravelArrivalDispatchJob.perform_now
+    # Queue the broker publish instead of doing it here. This job runs inside
+    # the tick, and the tick must not wait on an external broker.
+    TravelArrivalDispatchJob.ensure_enqueued!
   end
   
 end

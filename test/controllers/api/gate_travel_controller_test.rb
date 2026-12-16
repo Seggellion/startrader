@@ -372,6 +372,7 @@ class Api::GateTravelControllerTest < ActionDispatch::IntegrationTest
 
     RabbitmqSender.stub(:send_arrival_event, ->(_travel) { sent_reports += 1 }) do
       ShipArrivalJob.perform_now
+      TravelArrivalDispatchJob.perform_now
     end
 
     refute ShipTravel.exists?(travel.id)

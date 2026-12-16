@@ -121,9 +121,9 @@ class TravelRepairConcurrencyTest < ActiveSupport::TestCase
     event=TravelArrivalEvent.sole
     previous_adapter=ActiveJob::Base.queue_adapter
     ActiveJob::Base.queue_adapter=:delayed_job
-    before=Delayed::Job.pluck(:id)
+    Delayed::Job.delete_all
     RabbitmqSender.stub(:send_arrival_event,->(_){raise IOError,'synthetic broker outage'}) {event.deliver!}
-    retry_job=Delayed::Job.where(queue:'travel_notifications').where.not(id:before).sole
+    retry_job=Delayed::Job.where(queue:'travel_notifications').sole
     assert_includes retry_job.handler,'TravelArrivalDispatchJob'
     assert_in_delta event.reload.next_attempt_at.to_f,retry_job.run_at.to_f,0.01
     assert_nil event.reload.sent_at

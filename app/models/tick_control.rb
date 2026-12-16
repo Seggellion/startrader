@@ -94,7 +94,8 @@ class TickControl < ApplicationRecord
       last_recovered_at: last_recovered_at,
       failure_count: failure_count,
       last_tick_error_class: last_tick_error_class,
-      last_tick_error: last_tick_error
-    }
+      last_tick_error: last_tick_error,
+      tick_job_overdue_seconds: TickJob.overdue_seconds
+    }.merge(TickJob.worker_queue_snapshot)
   end
 end

@@ -1,6 +1,13 @@
 # app/jobs/tick_job.rb
 class TickJob < ApplicationJob
-  queue_as :default
+  # Delayed Job runs the lowest priority number first, then the oldest run_at.
+  # Every other job uses priority 0, so a due tick runs as soon as the worker
+  # finishes the job in hand, however long the queue behind it is. Without
+  # this, a backlog of older jobs starves the tick (production, 2026-12-16).
+  PRIORITY = -10
+
+  queue_as :tick
+  queue_with_priority PRIORITY
 
   def perform
     control = TickControl.instance
@@ -74,6 +81,31 @@ class TickJob < ApplicationJob
 
   def self.failed_count
     job_scope.where.not(failed_at: nil).count
+  end
+
+  # Seconds the oldest runnable tick job has waited past its run_at, or nil
+  # when none is waiting. A value well above seconds_per_tick means the worker
+  # is not reaching the tick.
+  def self.overdue_seconds
+    run_at = job_scope.where(failed_at: nil, locked_at: nil)
+                      .where("run_at <= ?", Time.current)
+                      .minimum(:run_at)
+    run_at && (Time.current - run_at).round
+  end
+
+  # What the single worker is facing: jobs waiting to run now, and jobs it
+  # holds. Used by the watchdog log and tick health to tell a starved tick
+  # from a stopped one.
+  def self.worker_queue_snapshot
+    now = Time.current
+    live = Delayed::Job.where(failed_at: nil)
+    ready = live.where(locked_at: nil).where("run_at <= ?", now)
+    {
+      ready_jobs: ready.count,
+      oldest_ready_job_wait_seconds: ready.minimum(:run_at)&.then { |run_at| (now - run_at).round },
+      locked_jobs: live.where.not(locked_at: nil).count,
+      oldest_lock_seconds: live.where.not(locked_at: nil).minimum(:locked_at)&.then { |at| (now - at).round }
+    }
   end
 
   def self.job_scope
