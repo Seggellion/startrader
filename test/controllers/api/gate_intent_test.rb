@@ -23,7 +23,7 @@ class Api::GateIntentTest < ActionDispatch::IntegrationTest
     travel=ShipTravel.find_by!(travel_guid:guid)
     Tick.instance.update_columns(current_tick:travel.arrival_tick,sequence:travel.arrival_tick+1)
     broker=FakeRabbitmq::ChannelRecorder.new
-    RabbitmqConnection.stub(:channel_for,broker.to_proc){ShipArrivalJob.perform_now}
+    RabbitmqConnection.stub(:channel_for,broker.to_proc){ShipArrivalJob.perform_now;TravelArrivalDispatchJob.perform_now}
     assert_equal [environment],broker.requested_environments
     assert_equal 'completed',TravelRequestReceipt.find_by!(travel_guid:guid).outcome
     broker

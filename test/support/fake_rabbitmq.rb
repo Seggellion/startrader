@@ -88,9 +88,11 @@ module FakeRabbitmq
   # `unreachable:` raises on connect, which is how broker outages are simulated.
   # The raised message deliberately embeds the credentials, mirroring Bunny's
   # own authentication failures, so credential redaction can be asserted.
-  def self.stub_bunny(unreachable: [])
+  # Pass `connect_log: []` to record the options of every connection attempt.
+  def self.stub_bunny(unreachable: [], connect_log: nil)
     factory = lambda do |*args, **kwargs|
       options = kwargs.presence || (args.last.is_a?(Hash) ? args.last : {})
+      connect_log&.push(options)
 
       if unreachable.include?(options[:host])
         raise "Could not establish TCP connection to #{options[:host]}. " \

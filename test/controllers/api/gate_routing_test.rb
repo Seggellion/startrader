@@ -21,7 +21,7 @@ class Api::GateRoutingTest < ActionDispatch::IntegrationTest
     travel=ShipTravel.sole
     Tick.instance.update_columns(current_tick:travel.arrival_tick,sequence:travel.arrival_tick+1)
     broker=FakeRabbitmq::ChannelRecorder.new
-    RabbitmqConnection.stub(:channel_for,broker.to_proc){ShipArrivalJob.perform_now}
+    RabbitmqConnection.stub(:channel_for,broker.to_proc){ShipArrivalJob.perform_now;TravelArrivalDispatchJob.perform_now}
     broker
   end
   test 'manual shard default selects dev for unqualified new jump and its arrival' do

@@ -66,6 +66,15 @@ TICK_BOOTSTRAP=true
 
 The tick runner uses PostgreSQL advisory locks so duplicate queued jobs or multiple worker dynos do not process the same tick concurrently.
 
+The tick and watchdog jobs run on the `tick` queue at priority `-10`, ahead of every other job, so a backlog cannot starve the tick. Broker publishing is queued (`travel_notifications`) and never runs inside the tick. If a tick job is runnable but has not run for a minute, the watchdog logs `tick_watchdog_starved`, and `rake tick:health` shows `tick_job_overdue_seconds` and the worker queue depth. See `docs/STARTRADER_TICK_STALL_20261216.md`.
+
+Tuning (optional config vars):
+
+```text
+RABBITMQ_CONNECTION_TIMEOUT=5             # seconds before a broker connect gives up
+DELAYED_JOB_MAX_RUN_TIME_SECONDS=900      # longest any one job may hold the worker
+```
+
 ---
 
 ## RabbitMQ Environments
